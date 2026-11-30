@@ -22,21 +22,31 @@ use std::time::Duration;
 
 pub type IOAVService = CFTypeRef;
 
+/// Sends a DDC/CI packet and optionally reads the reply.
+///
+/// `request_data` is the full packet starting with the source address (0x51).
+/// `sub_address_in_payload` selects how that first byte reaches the bus, see [`sub_address_in_payload`].
 pub(crate) fn execute<'a>(
     service: &IOAVService,
     i2c_address: u16,
     request_data: &[u8],
     out: &'a mut [u8],
     response_delay: Duration,
+    sub_address_in_payload: bool,
 ) -> Result<&'a mut [u8], crate::error::Error> {
+    // By default the source address is passed as `dataAddress` and stripped from the payload.
+    let payload = if sub_address_in_payload {
+        request_data
+    } else {
+        &request_data[1..]
+    };
     unsafe {
         verify_io(IOAVServiceWriteI2C(
             *service,
             i2c_address as _, // I2C_ADDRESS_DDC_CI as u32,
             SUB_ADDRESS_DDC_CI as _,
-            // Skip the first byte, which is the I2C address, which this API does not need
-            request_data[1..].as_ptr() as _,
-            (request_data.len() - 1) as _, // command_length as u32 + 3,
+            payload.as_ptr() as _,
+            payload.len() as _,
         ))?;
     };
     if !out.is_empty() {
@@ -54,6 +64,35 @@ pub(crate) fn execute<'a>(
     } else {
         Ok(&mut [0u8; 0])
     }
+}
+
+/// Detects whether the DDC/CI source address (0x51) has to be sent as the first payload byte.
+///
+/// On some systems (observed on an M4 Pro with macOS 26) `IOAVServiceWriteI2C` does not put its
+/// `dataAddress` argument on the wire. The display then receives a packet without the source address
+/// and answers with a null message (`6E 80 BE`) or not at all, so every DDC/CI command fails.
+/// Older systems do send `dataAddress`, and adding 0x51 to the payload there would duplicate it.
+///
+/// `probe` must be an encoded "Get VCP Feature" request: it changes nothing on the display. The
+/// default framing is tried first, so systems where it already works keep the previous behaviour.
+pub(crate) fn sub_address_in_payload(
+    service: &IOAVService,
+    i2c_address: u16,
+    probe: &[u8],
+    response_delay: Duration,
+) -> bool {
+    for inline in [false, true] {
+        let mut reply = [0u8; 11];
+        if execute(service, i2c_address, probe, &mut reply, response_delay, inline).is_ok() && is_vcp_reply(&reply) {
+            return inline;
+        }
+    }
+    false
+}
+
+/// Whether `reply` starts like a "Get VCP Feature Reply" (source 0x6E, length 8, opcode 0x02).
+fn is_vcp_reply(reply: &[u8]) -> bool {
+    reply.len() >= 3 && reply[0] == 0x6E && reply[1] == 0x88 && reply[2] == 0x02
 }
 
 /// Returns an AVService and its DDC I2C address for a given display
