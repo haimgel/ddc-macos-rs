@@ -22,6 +22,11 @@ use std::time::Duration;
 
 pub type IOAVService = CFTypeRef;
 
+// Some displays on USB-C/DisplayPort accept a request sent once and then ignore it, so every
+// request goes out twice, as m1ddc and MonitorControl do. Both use these values.
+const WRITE_ITERATIONS: usize = 2;
+const WRITE_DELAY: Duration = Duration::from_millis(10);
+
 pub(crate) fn execute<'a>(
     service: &IOAVService,
     i2c_address: u16,
@@ -29,16 +34,19 @@ pub(crate) fn execute<'a>(
     out: &'a mut [u8],
     response_delay: Duration,
 ) -> Result<&'a mut [u8], crate::error::Error> {
-    unsafe {
-        verify_io(IOAVServiceWriteI2C(
-            *service,
-            i2c_address as _, // I2C_ADDRESS_DDC_CI as u32,
-            SUB_ADDRESS_DDC_CI as _,
-            // Skip the first byte, which is the I2C address, which this API does not need
-            request_data[1..].as_ptr() as _,
-            (request_data.len() - 1) as _, // command_length as u32 + 3,
-        ))?;
-    };
+    for _ in 0..WRITE_ITERATIONS {
+        std::thread::sleep(WRITE_DELAY);
+        unsafe {
+            verify_io(IOAVServiceWriteI2C(
+                *service,
+                i2c_address as _, // I2C_ADDRESS_DDC_CI as u32,
+                SUB_ADDRESS_DDC_CI as _,
+                // Skip the first byte, which is the I2C address, which this API does not need
+                request_data[1..].as_ptr() as _,
+                (request_data.len() - 1) as _, // command_length as u32 + 3,
+            ))?;
+        };
+    }
     if !out.is_empty() {
         std::thread::sleep(response_delay);
         unsafe {

@@ -50,6 +50,8 @@ enum MonitorService {
 }
 
 /// A handle to an attached monitor that allows the use of DDC/CI operations.
+///
+/// On Apple Silicon every command is sent twice, so a VCP code that toggles something may fire twice.
 #[derive(Debug)]
 pub struct Monitor {
     monitor: CGDisplay,
