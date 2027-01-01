@@ -50,6 +50,8 @@ enum MonitorService {
 }
 
 /// A handle to an attached monitor that allows the use of DDC/CI operations.
+///
+/// On Apple Silicon every command is sent twice, so a VCP code that toggles something may fire twice.
 #[derive(Debug)]
 pub struct Monitor {
     monitor: CGDisplay,
@@ -186,6 +188,8 @@ impl DdcCommandRaw for Monitor {
         assert!(data.len() <= 36);
         let mut packet = [0u8; 36 + 3];
         let packet = self.encode_command(data, &mut packet);
+        // The ddc crate only records the delay owed after a command; waiting it out is on us.
+        self.sleep();
         let response = match &self.service {
             MonitorService::Intel(service) => intel::execute(service, self.i2c_address, packet, out, response_delay),
             MonitorService::Arm(service) => arm::execute(service, self.i2c_address, packet, out, response_delay),
