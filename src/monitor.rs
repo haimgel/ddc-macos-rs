@@ -56,6 +56,8 @@ pub struct Monitor {
     service: MonitorService,
     i2c_address: u16,
     delay: Delay,
+    /// Apple Silicon only: whether the source address goes in the payload, detected on first use.
+    arm_sub_address_in_payload: Option<bool>,
 }
 
 impl fmt::Display for Monitor {
@@ -72,6 +74,7 @@ impl Monitor {
             service,
             i2c_address,
             delay: Default::default(),
+            arm_sub_address_in_payload: None,
         }
     }
 
@@ -188,7 +191,21 @@ impl DdcCommandRaw for Monitor {
         let packet = self.encode_command(data, &mut packet);
         let response = match &self.service {
             MonitorService::Intel(service) => intel::execute(service, self.i2c_address, packet, out, response_delay),
-            MonitorService::Arm(service) => arm::execute(service, self.i2c_address, packet, out, response_delay),
+            MonitorService::Arm(service) => {
+                let inline = match self.arm_sub_address_in_payload {
+                    Some(inline) => inline,
+                    None => {
+                        // "Get VCP Feature: brightness" — read-only, supported by virtually every display.
+                        let mut probe = [0u8; 2 + 3];
+                        let probe = self.encode_command(&[0x01, 0x10], &mut probe);
+                        let inline =
+                            arm::sub_address_in_payload(service, self.i2c_address, probe, Duration::from_millis(40));
+                        self.arm_sub_address_in_payload = Some(inline);
+                        inline
+                    }
+                };
+                arm::execute(service, self.i2c_address, packet, out, response_delay, inline)
+            }
         }?;
         self.decode_response(response)
     }
